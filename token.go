@@ -3,29 +3,28 @@ package security
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"time"
 
 	"github.com/google/uuid"
-	"golang.org/x/crypto/ed25519"
 
 	"github.com/gorilla/mux"
 
-	"github.com/go-jose/go-jose/v4"
-	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 )
 
 // TokenCfg contains the data for filling the token
 type TokenCfg struct {
-	Alg           jose.SignatureAlgorithm
+	Alg           jwt.SigningMethod
 	KeyBitlength  int
 	IssuerUrl     string
 	Audience      []string
@@ -54,7 +53,7 @@ const (
 // DefaultTokenCfg creates a TokenCfg filled with default values
 func DefaultTokenCfg() *TokenCfg {
 	return &TokenCfg{
-		Alg:           jose.RS256,
+		Alg:           jwt.SigningMethodRS256,
 		KeyBitlength:  0, // use default, i.e. 2048 for RSA
 		IssuerUrl:     defaultTokenIssuerURL,
 		Audience:      []string{defaultTokenClientID},
@@ -70,7 +69,7 @@ func DefaultTokenCfg() *TokenCfg {
 }
 
 // MustCreateTokenAndKeys creates a keyset and token, panics on error
-func MustCreateTokenAndKeys(cfg *TokenCfg) (token string, pubKey jose.JSONWebKey, privKey jose.JSONWebKey) {
+func MustCreateTokenAndKeys(cfg *TokenCfg) (token string, pubKey jwk.Key, privKey jwk.Key) {
 	token, pubKey, privKey, err := CreateTokenAndKeys(cfg)
 	if err != nil {
 		panic(err)
@@ -79,41 +78,38 @@ func MustCreateTokenAndKeys(cfg *TokenCfg) (token string, pubKey jose.JSONWebKey
 }
 
 // CreateTokenAndKeys creates a keyset and token
-func CreateTokenAndKeys(cfg *TokenCfg) (token string, pubKey jose.JSONWebKey, privKey jose.JSONWebKey, err error) {
+func CreateTokenAndKeys(cfg *TokenCfg) (token string, pubKey jwk.Key, privKey jwk.Key, err error) {
 	pubKey, privKey, err = CreateWebkeyPair(cfg.Alg, "sig", cfg.KeyBitlength)
 	if err != nil {
-		return "", jose.JSONWebKey{}, jose.JSONWebKey{}, err
+		return "", nil, nil, err
 	}
 
-	cl := jwt.Claims{
-		Issuer:    cfg.IssuerUrl,
-		Subject:   cfg.Subject,
-		Audience:  cfg.Audience,
-		Expiry:    jwt.NewNumericDate(cfg.ExpiresAt),
-		NotBefore: jwt.NewNumericDate(cfg.IssuedAt),
-		IssuedAt:  jwt.NewNumericDate(cfg.IssuedAt),
-		ID:        cfg.Id,
-	}
-
-	pcl := GenericOIDCClaims{
+	cl := GenericOIDCClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    cfg.IssuerUrl,
+			Subject:   cfg.Subject,
+			Audience:  cfg.Audience,
+			ExpiresAt: jwt.NewNumericDate(cfg.ExpiresAt),
+			NotBefore: jwt.NewNumericDate(cfg.IssuedAt),
+			IssuedAt:  jwt.NewNumericDate(cfg.IssuedAt),
+			ID:        cfg.Id,
+		},
 		Name:              cfg.Name,
 		PreferredUsername: cfg.PreferredName,
 		EMail:             cfg.Email,
 		Roles:             cfg.Roles,
 	}
 
-	signer := MustMakeSigner(cfg.Alg, privKey)
-
-	token, err = CreateToken(signer, cl, pcl)
+	token, err = CreateToken(cfg.Alg, privKey, cl)
 	if err != nil {
-		return "", jose.JSONWebKey{}, jose.JSONWebKey{}, err
+		return "", nil, nil, err
 	}
 
 	return token, pubKey, privKey, nil
 }
 
 // TokenProvider creates the token with the given TokenCfg
-type TokenProvider func(cfg *TokenCfg) (string, jose.JSONWebKey, jose.JSONWebKey)
+type TokenProvider func(cfg *TokenCfg) (string, jwk.Key, jwk.Key)
 
 type KeyServerConfig struct {
 	keyResponseDelay time.Duration
@@ -138,7 +134,7 @@ func GenerateTokenAndKeyServer(tc *TokenCfg, tokenProvider TokenProvider, opts .
 	}
 
 	var issuer string
-	var pubKey jose.JSONWebKey
+	var pubKey jwk.Key
 	mx := mux.NewRouter()
 
 	// start test-http-server, the local address will be the issuer-url for our token
@@ -156,7 +152,7 @@ func GenerateTokenAndKeyServer(tc *TokenCfg, tokenProvider TokenProvider, opts .
 		p := providerJSON{
 			Issuer:     issuer,
 			JWKSURL:    issuer + "/keys",
-			Algorithms: []jose.SignatureAlgorithm{tc.Alg},
+			Algorithms: []string{tc.Alg.Alg()},
 		}
 		err := json.NewEncoder(writer).Encode(p)
 		if err != nil {
@@ -165,8 +161,10 @@ func GenerateTokenAndKeyServer(tc *TokenCfg, tokenProvider TokenProvider, opts .
 	})
 	// key-endpoint to obtain public-key for token validation
 	mx.HandleFunc("/keys", func(writer http.ResponseWriter, request *http.Request) {
-		ks := jose.JSONWebKeySet{
-			Keys: []jose.JSONWebKey{pubKey},
+		ks := jwk.NewSet()
+		if err := ks.AddKey(pubKey); err != nil {
+			writer.WriteHeader(http.StatusInternalServerError)
+			return
 		}
 		if cfg.keyResponseDelay > 0 {
 			time.Sleep(cfg.keyResponseDelay)
@@ -182,117 +180,120 @@ func GenerateTokenAndKeyServer(tc *TokenCfg, tokenProvider TokenProvider, opts .
 
 // providerJSON is the response struct for the .well-known/openid-configuration endpoint
 type providerJSON struct {
-	Issuer      string                    `json:"issuer"`
-	AuthURL     string                    `json:"authorization_endpoint"`
-	TokenURL    string                    `json:"token_endpoint"`
-	JWKSURL     string                    `json:"jwks_uri"`
-	UserInfoURL string                    `json:"userinfo_endpoint"`
-	Algorithms  []jose.SignatureAlgorithm `json:"id_token_signing_alg_values_supported"`
+	Issuer      string   `json:"issuer"`
+	AuthURL     string   `json:"authorization_endpoint"`
+	TokenURL    string   `json:"token_endpoint"`
+	JWKSURL     string   `json:"jwks_uri"`
+	UserInfoURL string   `json:"userinfo_endpoint"`
+	Algorithms  []string `json:"id_token_signing_alg_values_supported"`
 }
 
-// CreateToken creates a jwt token with the given claims
-func CreateToken(signer jose.Signer, cl any, privateClaims ...any) (string, error) {
-	builder := jwt.Signed(signer).Claims(cl)
-	for i := range privateClaims {
-		builder = builder.Claims(privateClaims[i])
-	}
-	raw, err := builder.Serialize()
+// CreateToken creates a signed jwt token with the given claims.
+// The private key is used for signing, its key id is set as "kid" header.
+func CreateToken(method jwt.SigningMethod, privKey jwk.Key, cl jwt.Claims) (string, error) {
+	rawKey, err := jwk.Export[any](privKey)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("unable to export private key: %w", err)
 	}
-	return raw, nil
+
+	token := jwt.NewWithClaims(method, cl)
+	if kid, ok := privKey.KeyID(); ok {
+		token.Header["kid"] = kid
+	}
+
+	return token.SignedString(rawKey)
 }
 
-// MustMakeSigner creates a Signer and panics if an error occurs
-func MustMakeSigner(alg jose.SignatureAlgorithm, k any) jose.Signer {
-	sig, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: k}, nil)
-	if err != nil {
-		panic("failed to create signer:" + err.Error())
-	}
-	return sig
-}
-
-// CreateWebkeyPair creates a JSONWebKey-Pair.
-// alg is one of jose signature-algorithm constants, e.g. jose.RS256.
+// CreateWebkeyPair creates a JSON Web Key pair.
+// method is one of the jwt signing methods, e.g. jwt.SigningMethodRS256.
 // use is "sig" for signature or "enc" for encryption, see https://tools.ietf.org/html/rfc7517#page-6
 // Arbitrary keylenBits are not supported for Elliptic Curve Algs, here the Bits must match the Algorithms.
-func CreateWebkeyPair(alg jose.SignatureAlgorithm, use string, keylenBits int) (jose.JSONWebKey, jose.JSONWebKey, error) {
-	kid := uuid.New().String()
-
-	var publicKey crypto.PrivateKey
-	var privateKey crypto.PublicKey
-	var err error
-
-	publicKey, privateKey, err = GenerateSigningKey(alg, keylenBits)
+func CreateWebkeyPair(method jwt.SigningMethod, use string, keylenBits int) (jwk.Key, jwk.Key, error) {
+	publicKey, privateKey, err := GenerateSigningKey(method, keylenBits)
 	if err != nil {
-		return jose.JSONWebKey{}, jose.JSONWebKey{}, err
+		return nil, nil, err
 	}
 
-	salg := string(alg)
-	publicWebKey := jose.JSONWebKey{Key: publicKey, KeyID: kid, Algorithm: salg, Use: use}
-	privateWebKey := jose.JSONWebKey{Key: privateKey, KeyID: kid, Algorithm: salg, Use: use}
+	kid := uuid.New().String()
 
-	if privateWebKey.IsPublic() || !publicWebKey.IsPublic() || !privateWebKey.Valid() || !publicWebKey.Valid() {
-		log.Fatalf("invalid keys were generated")
+	publicWebKey, err := toWebKey(publicKey, kid, method.Alg(), use)
+	if err != nil {
+		return nil, nil, err
+	}
+	privateWebKey, err := toWebKey(privateKey, kid, method.Alg(), use)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	return publicWebKey, privateWebKey, nil
 }
 
-// GenerateSigningKey generates a keypair for corresponding SignatureAlgorithm.
-func GenerateSigningKey(alg jose.SignatureAlgorithm, bits int) (crypto.PublicKey, crypto.PrivateKey, error) {
-	switch alg {
-	case jose.ES256, jose.ES384, jose.ES512, jose.EdDSA:
-		keylen := map[jose.SignatureAlgorithm]int{
-			jose.ES256: 256,
-			jose.ES384: 384,
-			jose.ES512: 521, // The NIST P-521 named curve has an order (n) length of 521 bits, this is not a typo.
-			jose.EdDSA: 256,
+func toWebKey(raw any, kid, alg, use string) (jwk.Key, error) {
+	key, err := jwk.Import[jwk.Key](raw)
+	if err != nil {
+		return nil, fmt.Errorf("unable to import key: %w", err)
+	}
+	for k, v := range map[string]string{
+		jwk.KeyIDKey:     kid,
+		jwk.AlgorithmKey: alg,
+		jwk.KeyUsageKey:  use,
+	} {
+		if err := key.Set(k, v); err != nil {
+			return nil, fmt.Errorf("unable to set %s on key: %w", k, err)
 		}
-		if bits != 0 && bits != keylen[alg] {
-			return nil, nil, errors.New("invalid elliptic curve key size, this algorithm does not support arbitrary size")
-		}
-	case jose.RS256, jose.RS384, jose.RS512, jose.PS256, jose.PS384, jose.PS512:
+	}
+	return key, nil
+}
+
+// GenerateSigningKey generates a keypair for the given signing method.
+// bits is only relevant for RSA (default and minimum 2048). For elliptic curve
+// algorithms the key size is defined by the curve, bits must be 0 or match it.
+func GenerateSigningKey(method jwt.SigningMethod, bits int) (crypto.PublicKey, crypto.PrivateKey, error) {
+	if method == nil {
+		return nil, nil, errors.New("no signing method given")
+	}
+
+	var curve elliptic.Curve
+
+	switch method {
+	case jwt.SigningMethodRS256, jwt.SigningMethodRS384, jwt.SigningMethodRS512,
+		jwt.SigningMethodPS256, jwt.SigningMethodPS384, jwt.SigningMethodPS512:
 		if bits == 0 {
 			bits = 2048
 		}
 		if bits < 2048 {
 			return nil, nil, errors.New("invalid key size for RSA key, 2048 or more is required")
 		}
-	case jose.HS256, jose.HS384, jose.HS512:
-		return nil, nil, fmt.Errorf("unsupported algorithm %s for signing key", alg)
-	}
-	switch alg {
-	case jose.ES256:
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, nil, err
-		}
-		return key.Public(), key, err
-	case jose.ES384:
-		key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-		if err != nil {
-			return nil, nil, err
-		}
-		return key.Public(), key, err
-	case jose.ES512:
-		key, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
-		if err != nil {
-			return nil, nil, err
-		}
-		return key.Public(), key, err
-	case jose.EdDSA:
-		pub, key, err := ed25519.GenerateKey(rand.Reader)
-		return pub, key, err
-	case jose.RS256, jose.RS384, jose.RS512, jose.PS256, jose.PS384, jose.PS512:
 		key, err := rsa.GenerateKey(rand.Reader, bits)
 		if err != nil {
 			return nil, nil, err
 		}
-		return key.Public(), key, err
-	case jose.HS256, jose.HS384, jose.HS512:
-		return nil, nil, fmt.Errorf("unsupported algorithm %s for signing key", alg)
+		return key.Public(), key, nil
+	case jwt.SigningMethodEdDSA:
+		if bits != 0 && bits != 256 {
+			return nil, nil, errors.New("invalid elliptic curve key size, this algorithm does not support arbitrary size")
+		}
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, nil, err
+		}
+		return pub, key, nil
+	case jwt.SigningMethodES256:
+		curve = elliptic.P256()
+	case jwt.SigningMethodES384:
+		curve = elliptic.P384()
+	case jwt.SigningMethodES512:
+		curve = elliptic.P521() // The NIST P-521 named curve has an order (n) length of 521 bits, this is not a typo.
 	default:
-		return nil, nil, fmt.Errorf("unknown algorithm %s for signing key", alg)
+		return nil, nil, fmt.Errorf("unsupported algorithm %s for signing key", method.Alg())
 	}
+
+	if bits != 0 && bits != curve.Params().BitSize {
+		return nil, nil, errors.New("invalid elliptic curve key size, this algorithm does not support arbitrary size")
+	}
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	return key.Public(), key, nil
 }

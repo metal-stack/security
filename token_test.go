@@ -9,24 +9,27 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/go-jose/go-jose/v4"
-	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 )
 
 func TestCreateTokenAndKeys(t *testing.T) {
 
-	algs := []jose.SignatureAlgorithm{
-		jose.RS256, jose.RS384, jose.RS512, jose.PS256, jose.PS384, jose.PS512, jose.ES256, jose.ES384, jose.ES512, jose.EdDSA,
+	algs := []jwt.SigningMethod{
+		jwt.SigningMethodRS256, jwt.SigningMethodRS384, jwt.SigningMethodRS512,
+		jwt.SigningMethodPS256, jwt.SigningMethodPS384, jwt.SigningMethodPS512,
+		jwt.SigningMethodES256, jwt.SigningMethodES384, jwt.SigningMethodES512,
+		jwt.SigningMethodEdDSA,
 	}
 
 	for _, alg := range algs {
-		t.Run(string(alg), func(t *testing.T) {
+		t.Run(alg.Alg(), func(t *testing.T) {
 
 			clientID := "myClient"
 			tc := &TokenCfg{
 				Alg:           alg,
 				IssuerUrl:     "http://metal-stack.io",
-				Audience:      jwt.Audience{"aud1", "aud2", clientID},
+				Audience:      jwt.ClaimStrings{"aud1", "aud2", clientID},
 				ExpiresAt:     time.Now().Add(5 * time.Minute),
 				IssuedAt:      time.Now(),
 				Id:            "#123abc",
@@ -37,7 +40,7 @@ func TestCreateTokenAndKeys(t *testing.T) {
 				Roles:         []string{"role1", "r-o-l-e-2", "r$o$l$e-3"},
 			}
 
-			srv, token, err := GenerateTokenAndKeyServer(tc, func(cfg *TokenCfg) (string, jose.JSONWebKey, jose.JSONWebKey) {
+			srv, token, err := GenerateTokenAndKeyServer(tc, func(cfg *TokenCfg) (string, jwk.Key, jwk.Key) {
 				return MustCreateTokenAndKeys(tc)
 			})
 			if err != nil {
@@ -52,7 +55,18 @@ func TestCreateTokenAndKeys(t *testing.T) {
 				ClientID:    clientID,
 			}
 
-			oidc, err := NewGenericOIDC(ic, AllowedSignAlgs([]string{"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}))
+			oidc, err := NewGenericOIDC(ic, AllowedSignAlgs([]string{
+				jwt.SigningMethodRS256.Alg(),
+				jwt.SigningMethodRS384.Alg(),
+				jwt.SigningMethodRS512.Alg(),
+				jwt.SigningMethodES256.Alg(),
+				jwt.SigningMethodES384.Alg(),
+				jwt.SigningMethodES512.Alg(),
+				jwt.SigningMethodPS256.Alg(),
+				jwt.SigningMethodPS384.Alg(),
+				jwt.SigningMethodPS512.Alg(),
+				jwt.SigningMethodEdDSA.Alg(),
+			}))
 			if err != nil {
 				t.Fatal(err)
 			}

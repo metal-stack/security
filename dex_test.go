@@ -193,7 +193,7 @@ func TestDex_User(t *testing.T) {
 			name:  "token is expired",
 			token: authtokenAlgRS256,
 			t:     time.Date(2019, time.May, 10, 6, 6, 0, 0, time.UTC),
-			err:   "token has invalid claims: token is expired",
+			err:   "token has invalid claims: token is expired by 15h59m21s",
 		},
 		{
 			name:  "token invalid default whitelist - signature algorithm 'none' no kid",
@@ -295,7 +295,7 @@ func TestDex_UserWithOptions(t *testing.T) {
 		{
 			name: "token is expired",
 			t:    time.Date(2019, time.May, 10, 6, 6, 0, 0, time.UTC),
-			err:  "token has invalid claims: token is expired",
+			err:  "token has invalid claims: token is expired by 15h59m21s",
 		},
 	}
 	for _, tt := range test {
