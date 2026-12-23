@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 func createHeader(key, value string) http.Header {
@@ -93,7 +93,7 @@ func Test_ParseTokenClaimsUnvalidated(t *testing.T) {
 	tests := []struct {
 		name    string
 		rq      *http.Request
-		want    *jwt.Claims
+		want    *jwt.RegisteredClaims
 		wantErr bool
 	}{
 		{
@@ -125,11 +125,11 @@ func Test_ParseTokenClaimsUnvalidated(t *testing.T) {
 			rq: &http.Request{
 				Header: createHeader("Authorization", "Bearer "+testToken),
 			},
-			want: &jwt.Claims{
+			want: &jwt.RegisteredClaims{
 				Issuer:    testCfg.IssuerUrl,
 				Subject:   testCfg.Subject,
 				Audience:  testCfg.Audience,
-				Expiry:    jwt.NewNumericDate(testCfg.ExpiresAt),
+				ExpiresAt: jwt.NewNumericDate(testCfg.ExpiresAt),
 				NotBefore: jwt.NewNumericDate(testCfg.IssuedAt),
 				IssuedAt:  jwt.NewNumericDate(testCfg.IssuedAt),
 				ID:        testCfg.Id,

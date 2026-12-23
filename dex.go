@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 )
 
 const (
@@ -119,7 +120,7 @@ func (dx *Dex) keyfetcher() error {
 	c := make(chan keyRQ)
 	dx.keys = c
 	dx.update = make(chan updater)
-	keys, err := jwk.Fetch(context.Background(), dx.baseURL+"/keys")
+	keys, err := fetchKeySet(context.Background(), dx.baseURL+"/keys")
 	if err != nil {
 		return fmt.Errorf("cannot fetch dex keys from %s/keys: %w", dx.baseURL, err)
 	}
@@ -162,11 +163,41 @@ func (dx *Dex) forceUpdate() {
 }
 
 func (dx *Dex) updateKeys(old jwk.Set) (jwk.Set, error) {
-	k, e := jwk.Fetch(context.Background(), dx.baseURL+"/keys")
+	k, e := fetchKeySet(context.Background(), dx.baseURL+"/keys")
 	if e != nil {
 		return old, fmt.Errorf("cannot fetch dex keys from %s/keys: %w", dx.baseURL, e)
 	}
 	return k, e
+}
+
+// maxKeySetSize limits the size of a fetched JWK set to protect against huge responses.
+const maxKeySetSize = 1 << 20
+
+// fetchKeySet fetches and parses the JWK set from the given url.
+func fetchKeySet(ctx context.Context, url string) (jwk.Set, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status code %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxKeySetSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxKeySetSize {
+		return nil, fmt.Errorf("key set exceeds maximum size of %d bytes", maxKeySetSize)
+	}
+
+	return jwk.Parse(body)
 }
 
 // searchKey searches the given key in the set loaded from dex. If
@@ -182,9 +213,7 @@ func (dx *Dex) searchKey(kid string) (any, error) {
 			dx.forceUpdate()
 			continue
 		}
-		var key any
-		err = jwk.Export(jwtkey, &key)
-		return key, err
+		return jwk.Export[any](jwtkey)
 	}
 	return nil, fmt.Errorf("key %q not found", kid)
 }

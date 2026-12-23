@@ -12,7 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/go-jose/go-jose/v4"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 )
 
 type wantUserFn func(issuer string) *User
@@ -41,7 +42,7 @@ func TestGenericOIDC_User(t *testing.T) {
 					Issuer:   "https://wrongIssuer", // will automagically be filled if empty
 					ClientID: "abc",
 				},
-				tokenProvider: func(cfg *TokenCfg) (string, jose.JSONWebKey, jose.JSONWebKey) {
+				tokenProvider: func(cfg *TokenCfg) (string, jwk.Key, jwk.Key) {
 					return MustCreateTokenAndKeys(cfg)
 				},
 				requestFn: func(token string) *http.Request {
@@ -62,7 +63,7 @@ func TestGenericOIDC_User(t *testing.T) {
 					Issuer:   "", // will automagically be filled if empty
 					ClientID: "abc",
 				},
-				tokenProvider: func(cfg *TokenCfg) (string, jose.JSONWebKey, jose.JSONWebKey) {
+				tokenProvider: func(cfg *TokenCfg) (string, jwk.Key, jwk.Key) {
 					return MustCreateTokenAndKeys(cfg)
 				},
 				requestFn: func(token string) *http.Request {
@@ -83,7 +84,7 @@ func TestGenericOIDC_User(t *testing.T) {
 					Issuer:   "", // will automagically be filled if empty
 					ClientID: "metal-stack",
 				},
-				tokenProvider: func(cfg *TokenCfg) (string, jose.JSONWebKey, jose.JSONWebKey) {
+				tokenProvider: func(cfg *TokenCfg) (string, jwk.Key, jwk.Key) {
 					return MustCreateTokenAndKeys(cfg)
 				},
 				requestFn: func(token string) *http.Request {
@@ -116,7 +117,7 @@ func TestGenericOIDC_User(t *testing.T) {
 					Issuer:   "", // will automagically be filled if empty
 					ClientID: "metal-stack",
 				},
-				tokenProvider: func(cfg *TokenCfg) (string, jose.JSONWebKey, jose.JSONWebKey) {
+				tokenProvider: func(cfg *TokenCfg) (string, jwk.Key, jwk.Key) {
 					return MustCreateTokenAndKeys(cfg)
 				},
 				requestFn: func(token string) *http.Request {
@@ -145,7 +146,7 @@ func TestGenericOIDC_User(t *testing.T) {
 					Issuer:   "", // will automagically be filled if empty
 					ClientID: "metal-stack",
 				},
-				tokenProvider: func(cfg *TokenCfg) (string, jose.JSONWebKey, jose.JSONWebKey) {
+				tokenProvider: func(cfg *TokenCfg) (string, jwk.Key, jwk.Key) {
 					return MustCreateTokenAndKeys(cfg)
 				},
 				requestFn: func(token string) *http.Request {
@@ -166,8 +167,8 @@ func TestGenericOIDC_User(t *testing.T) {
 					Issuer:   "", // will automagically be filled if empty
 					ClientID: "metal-stack",
 				},
-				tokenProvider: func(cfg *TokenCfg) (string, jose.JSONWebKey, jose.JSONWebKey) {
-					cfg.Alg = jose.ES256 // not allowed per default
+				tokenProvider: func(cfg *TokenCfg) (string, jwk.Key, jwk.Key) {
+					cfg.Alg = jwt.SigningMethodES256 // not allowed per default
 					return MustCreateTokenAndKeys(cfg)
 				},
 				requestFn: func(token string) *http.Request {
@@ -188,7 +189,7 @@ func TestGenericOIDC_User(t *testing.T) {
 					Issuer:   "", // will automagically be filled if empty
 					ClientID: "metal-stack",
 				},
-				tokenProvider: func(cfg *TokenCfg) (string, jose.JSONWebKey, jose.JSONWebKey) {
+				tokenProvider: func(cfg *TokenCfg) (string, jwk.Key, jwk.Key) {
 					return MustCreateTokenAndKeys(cfg)
 				},
 				requestFn: func(token string) *http.Request {
